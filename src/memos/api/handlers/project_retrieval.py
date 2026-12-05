@@ -18,6 +18,7 @@ from memos.api.product_models import (
 )
 from memos.exceptions import ConfigurationError
 from memos.log import get_logger
+from memos.project_dbs.item import TopicFilter
 from memos.project_memory.index import Vector
 from memos.project_memory.retrieval import PERSONAL_GROUPS, ProjectRetrieval
 from memos.project_memory.store import (
@@ -42,19 +43,42 @@ class ProjectReadError(HTTPException):
         self.reason = reason
 
 
-def _parse_project_filter(raw: dict):
+_PROJECT_TIME_FIELDS = frozenset({"created_at", "updated_at"})
+
+
+def _parse_project_filter(raw: dict) -> TopicFilter:
     try:
         return parse_time_filter(raw)
     except ValueError as exc:
         raise ProjectReadError(400, "INVALID_FILTER", str(exc)) from exc
 
 
-def _project_filters(raw: dict | None, cube_ids: list[str] | None):
+def _time_only(raw: dict) -> bool:
+    """True when every leaf condition of this filter is a project time field."""
+    if not isinstance(raw, dict) or not raw:
+        return False
+    for key, value in raw.items():
+        if key in ("and", "or"):
+            if not isinstance(value, list) or not value:
+                return False
+            if not all(_time_only(child) for child in value):
+                return False
+        elif key not in _PROJECT_TIME_FIELDS:
+            return False
+    return True
+
+
+def _project_filters(
+    raw: dict | None,
+    cube_ids: list[str] | None,
+    user_id: str | None,
+    project_only: bool,
+) -> list[TopicFilter] | None:
     """The project time filters of one search request.
 
-    A `project` group holds the project conditions in the per-source form; without one, a
-    unified filter (and/or or flat time fields) applies to every view. A filter that only
-    names readable cubes carries no project conditions.
+    A `project` group holds the project conditions in the per-source form. Without one, a
+    unified filter applies to the project lane only when it is made of time fields; a mixed
+    view's personal conditions stay on the personal lane instead of failing the request.
     """
     if not raw:
         return None
@@ -62,8 +86,13 @@ def _project_filters(raw: dict | None, cube_ids: list[str] | None):
     if isinstance(project, dict):
         return [_parse_project_filter(project)]
     cubes = set(cube_ids or ())
-    if cubes and set(raw) <= cubes:
-        return None
+    if user_id:
+        cubes.add(user_id)
+    if not project_only:
+        if cubes and set(raw) <= cubes:
+            return None
+        if not _time_only(raw):
+            return None
     return [_parse_project_filter(raw)]
 
 
@@ -205,7 +234,8 @@ async def search_project(
     scope = Scope(None, tuple(spaces))
     service = _service(request)
     personal_views = [v for v in views if v in PERSONAL_GROUPS]
-    filters = _project_filters(req.filter, req.readable_cube_ids)
+    project_only = set(views) == {"project"}
+    filters = _project_filters(req.filter, req.readable_cube_ids, req.user_id, project_only)
     try:
         data = await service.search(
             scope,

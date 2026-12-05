@@ -103,6 +103,7 @@ def test_naive_time_uses_the_configured_zone(monkeypatch):
         {"created_at": {"gte": 123}},
         {"created_at": {"gte": "not-a-date"}},
         {"and": []},
+        {"and": ["2026-01-01"]},
         {"or": "2026-01-01"},
         {"and": [{"created_at": {"gte": "2026-01-01"}}], "created_at": "2026-01-01"},
         {"or": [{"created_at": {"gte": "2026-01-01"}}], "updated_at": "2026-01-01"},

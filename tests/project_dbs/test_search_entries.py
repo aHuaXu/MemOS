@@ -129,9 +129,7 @@ RECENT = [TopicFilter(update_time=TimeRange(gte=NOW - timedelta(days=1)))]
 
 def test_topic_search_filters_compare_topic_times(pg_db, world):
     space_id = world["space"].id
-    filtered = pg_db.search_topics_by_fulltext(
-        None, [space_id], "s", filters=RECENT, top_k=10
-    )
+    filtered = pg_db.search_topics_by_fulltext(None, [space_id], "s", filters=RECENT, top_k=10)
     assert {hit.topic.id for hit in filtered} == {
         world["a"],
         world["b"],

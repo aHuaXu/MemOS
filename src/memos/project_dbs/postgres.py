@@ -56,6 +56,7 @@ from memos.project_dbs.postgres_rows import (
     _ENTRY_COLS,
     _TOPIC_COLS,
     ENTRY_TIME_COLUMNS,
+    MESSAGE_TIME_COLUMNS,
     RECENT_ORDER,
     SCHEMA,
     TOPIC_ORDER,
@@ -969,6 +970,7 @@ class PostgresProjectDB(BaseProjectDB):
         cur: Any | None,
         space_ids: list[str] | None,
         query_text: str,
+        filters: list[TopicFilter] | None = None,
         top_k: int = 20,
     ) -> list[MessageRowHit]:
         """Rows matching any query term, each through one visible Episode."""
@@ -977,13 +979,14 @@ class PostgresProjectDB(BaseProjectDB):
         if space_ids is not None and not space_ids:
             return []
         covering, params = self._covering_episode("m", space_ids)
+        where = "m.search_tsv @@ q.value" + filters_sql(filters, params, MESSAGE_TIME_COLUMNS)
         with self._cursor(cur) as cur:
             cur.execute(
                 f"""SELECT {_HIT_COLS}, ts_rank_cd(m.search_tsv, q.value) AS measure
                     FROM {self.schema}.messages m
                     CROSS JOIN (SELECT {_ANY_TERMS}) AS q(value)
                     {covering}
-                    WHERE m.search_tsv @@ q.value
+                    WHERE {where}
                     ORDER BY measure DESC, m.conversation_key, m.chunk_seq
                     LIMIT %s""",
                 [self._ts_config, query_text, *params, top_k],
@@ -996,6 +999,7 @@ class PostgresProjectDB(BaseProjectDB):
         cur: Any | None,
         space_ids: list[str] | None,
         query_vec: list[float],
+        filters: list[TopicFilter] | None = None,
         top_k: int = 20,
     ) -> list[MessageRowHit]:
         """Rows with a vector, each through one visible Episode, nearest first."""
@@ -1004,11 +1008,12 @@ class PostgresProjectDB(BaseProjectDB):
         if space_ids is not None and not space_ids:
             return []
         covering, params = self._covering_episode("m", space_ids)
+        where = "m.embedding IS NOT NULL" + filters_sql(filters, params, MESSAGE_TIME_COLUMNS)
         with self._cursor(cur) as cur:
             cur.execute(
                 f"""SELECT {_HIT_COLS}, 1 - (m.embedding <=> %s::vector) AS measure
                     FROM {self.schema}.messages m {covering}
-                    WHERE m.embedding IS NOT NULL
+                    WHERE {where}
                     ORDER BY m.embedding <=> %s::vector, m.conversation_key, m.chunk_seq
                     LIMIT %s""",
                 [_vector_text(query_vec), *params, _vector_text(query_vec), top_k],

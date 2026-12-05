@@ -39,7 +39,14 @@ class FakeService:
         return {"topics": []}
 
 
-def run(search_filter, *, readable_cube_ids=None, service=None):
+def run(
+    search_filter,
+    *,
+    views=("project",),
+    user_id="member",
+    readable_cube_ids=None,
+    service=None,
+):
     service = service or FakeService()
     request = SimpleNamespace(
         app=SimpleNamespace(
@@ -48,8 +55,8 @@ def run(search_filter, *, readable_cube_ids=None, service=None):
     )
     body = APISearchRequest(
         query="发布流程",
-        user_id="member",
-        include_memory_view=["project"],
+        user_id=user_id,
+        include_memory_view=list(views),
         space_ids=["space-1"],
         readable_cube_ids=readable_cube_ids,
         filter=search_filter,
@@ -71,6 +78,34 @@ def test_flat_time_filter_is_parsed():
     ]
 
 
+def test_nested_and_or_is_parsed():
+    assert run(
+        {
+            "and": [
+                {"created_at": {"gte": "2025-11-01"}},
+                {
+                    "or": [
+                        {"updated_at": {"gte": "2025-11-03"}},
+                        {"updated_at": {"lte": "2025-11-04"}},
+                    ]
+                },
+            ]
+        }
+    ) == [
+        TopicFilter(
+            all_of=[
+                TopicFilter(create_time=TimeRange(gte=when("2025-11-01"))),
+                TopicFilter(
+                    any_of=[
+                        TopicFilter(update_time=TimeRange(gte=when("2025-11-03"))),
+                        TopicFilter(update_time=TimeRange(lte=when("2025-11-04"))),
+                    ]
+                ),
+            ]
+        )
+    ]
+
+
 def test_project_group_is_parsed_and_other_groups_are_ignored():
     filters = run(
         {
@@ -84,14 +119,48 @@ def test_project_group_is_parsed_and_other_groups_are_ignored():
     ]
 
 
-def test_per_cube_filter_without_a_project_group_means_no_project_filter():
+def test_mixed_view_cube_filter_without_a_project_group_means_no_project_filter():
     assert (
         run(
             {"cube-user": {"agent_id": "agent-1"}},
+            views=("project", "detail_factual"),
             readable_cube_ids=["cube-user"],
         )
         is None
     )
+
+
+def test_mixed_view_cube_filter_falls_back_to_the_request_user_id():
+    assert (
+        run(
+            {"alice": {"agent_id": "agent-1"}},
+            views=("project", "detail_factual"),
+            user_id="alice",
+            readable_cube_ids=None,
+        )
+        is None
+    )
+
+
+def test_mixed_view_unified_personal_filter_does_not_fail_the_request():
+    assert (
+        run(
+            {"and": [{"agent_id": "agent-1"}]},
+            views=("project", "detail_factual"),
+            readable_cube_ids=["cube-user"],
+        )
+        is None
+    )
+
+
+def test_project_only_filter_keyed_by_a_space_is_invalid():
+    with pytest.raises(ProjectReadError) as caught:
+        run(
+            {"space-1": {"created_at": {"gte": "2026-01-01"}}},
+            readable_cube_ids=["space-1"],
+        )
+    assert caught.value.status_code == 400
+    assert caught.value.reason == "INVALID_FILTER"
 
 
 @pytest.mark.parametrize("empty", [None, {}])
@@ -105,6 +174,8 @@ def test_empty_filter_means_no_project_filter(empty):
         {"topic_name": "发布流程"},
         {"project": {"topic_name": "发布流程"}},
         {"project": {"created_at": {"between": "2026-01-01"}}},
+        {"project": {}},
+        {"project": "2026-01-01"},
     ],
 )
 def test_non_time_project_conditions_are_invalid(search_filter):

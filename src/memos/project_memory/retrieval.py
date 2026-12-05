@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 
-from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from threading import BoundedSemaphore
@@ -12,13 +11,14 @@ from typing import TYPE_CHECKING
 
 from memos.log import get_logger
 from memos.project_memory.index import Vector, terms
-from memos.project_memory.store import Hit, Scope
 from memos.project_memory.views import budget
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from memos.project_dbs.item import TopicFilter
-    from memos.project_memory.store import RetrievalStore
+    from memos.project_memory.store import Hit, RetrievalStore, Scope
 
 
 logger = get_logger(__name__)
@@ -153,7 +153,13 @@ class ProjectRetrieval:
             vector = await shared_vector
             evidence.extend(
                 await asyncio.to_thread(
-                    self.store.search_messages, scope, query, vector, limit, threshold
+                    self.store.search_messages,
+                    scope,
+                    query,
+                    vector,
+                    limit,
+                    threshold,
+                    filters=filters,
                 )
             )
 

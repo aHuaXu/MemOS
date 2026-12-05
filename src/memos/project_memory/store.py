@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from memos.project_dbs.base import BaseProjectDB
 from memos.project_dbs.exceptions import QueryAbortedError, SpaceNotFoundError
 from memos.project_dbs.item import AnyEntry, Decision, Experience
 from memos.project_memory import evidence_reads
 from memos.project_memory.add_layout import entry_item
 from memos.project_memory.add_store import task_at
-from memos.project_memory.index import Vector
 from memos.project_memory.topic_projection import topic_snapshot
 from memos.project_memory.types import as_list
 from memos.project_memory.views import (
@@ -27,7 +24,11 @@ from memos.project_memory.views import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
+    from memos.project_dbs.base import BaseProjectDB
     from memos.project_dbs.item import TopicFilter
+    from memos.project_memory.index import Vector
 
 
 class MissingSpaceError(LookupError):
@@ -57,7 +58,7 @@ class Hit:
     score: float
     current_session: bool = False
     bucket: dict | None = None
-    entries: tuple["Hit", ...] = ()
+    entries: tuple[Hit, ...] = ()
 
     @property
     def key(self) -> tuple:
@@ -453,18 +454,26 @@ class RetrievalStore:
         return hits, partial
 
     def search_messages(
-        self, scope: Scope, query: str, vector: Vector | None, limit: int, threshold: float
+        self,
+        scope: Scope,
+        query: str,
+        vector: Vector | None,
+        limit: int,
+        threshold: float,
+        filters: list[TopicFilter] | None = None,
     ) -> list[dict]:
         spaces = list(scope.spaces or ())
         top_k = max(10, limit * 2)
         with self.db.transaction(budget(240)) as cur:
-            lexical = self.db.search_message_rows_by_fulltext(cur, spaces, query, top_k=top_k)
+            lexical = self.db.search_message_rows_by_fulltext(
+                cur, spaces, query, filters=filters, top_k=top_k
+            )
             semantic = []
             if vector is not None:
                 try:
                     with self.db.savepoint(cur, budget(75)):
                         semantic = self.db.search_message_rows_by_embedding(
-                            cur, spaces, vector.values, top_k=top_k
+                            cur, spaces, vector.values, filters=filters, top_k=top_k
                         )
                 except QueryAbortedError:
                     pass  # The text index also covers rows without an embedding.

@@ -389,6 +389,7 @@ class BaseProjectDB(ABC):
         cur: Any | None,
         space_ids: list[str] | None,
         query_text: str,
+        filters: list[TopicFilter] | None = None,
         top_k: int = 20,
     ) -> list[MessageRowHit]:
         """Rows whose prefix or content matches any query term, each through one visible
@@ -404,6 +405,7 @@ class BaseProjectDB(ABC):
         cur: Any | None,
         space_ids: list[str] | None,
         query_vec: list[float],
+        filters: list[TopicFilter] | None = None,
         top_k: int = 20,
     ) -> list[MessageRowHit]:
         """Rows with a vector inside one visible Episode, nearest first."""
