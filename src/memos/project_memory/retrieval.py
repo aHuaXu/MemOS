@@ -1,5 +1,7 @@
 """Fan out once per requested view, combine ranks, then apply one result budget."""
 
+from __future__ import annotations
+
 import asyncio
 
 from collections.abc import Callable
@@ -15,6 +17,7 @@ from memos.project_memory.views import budget
 
 
 if TYPE_CHECKING:
+    from memos.project_dbs.item import TopicFilter
     from memos.project_memory.store import RetrievalStore
 
 
@@ -74,7 +77,7 @@ def mix(lanes: list[list[Hit]], limit: int) -> tuple[list[Hit], bool]:
 class ProjectRetrieval:
     def __init__(
         self,
-        store: "RetrievalStore",
+        store: RetrievalStore,
         embed: Callable[[str], Vector] | None = None,
     ):
         self.store = store
@@ -108,6 +111,7 @@ class ProjectRetrieval:
         personal: Callable | None = None,
         *,
         threshold: float = 0.45,
+        filters: list[TopicFilter] | None = None,
     ) -> dict:
         deadline = asyncio.get_running_loop().time() + budget(0.46)
         # Scope errors fail the entire request, including mixed searches.
@@ -138,6 +142,7 @@ class ProjectRetrieval:
                 session,
                 limit,
                 threshold,
+                filters=filters,
             )
             lanes["project"] = hits
             project_ready.set_result(hits)

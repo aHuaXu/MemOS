@@ -1,9 +1,12 @@
 """Scoped reads from the same PostgreSQL rows that Add commits."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from memos.project_dbs.base import BaseProjectDB
 from memos.project_dbs.exceptions import QueryAbortedError, SpaceNotFoundError
@@ -21,6 +24,10 @@ from memos.project_memory.views import (
     parse_time_filter,
     topic_detail,
 )
+
+
+if TYPE_CHECKING:
+    from memos.project_dbs.item import TopicFilter
 
 
 class MissingSpaceError(LookupError):
@@ -88,15 +95,29 @@ def _ranked(db: BaseProjectDB, cur, kind, params, *, semantic=False):
     semantic)."""
     spaces, session = params["spaces"], params["session"]
     query = params["vector"] if semantic else params["query"]
+    filters = params.get("filters")
     if kind == "topic":
         search = db.search_topics_by_embedding if semantic else db.search_topics_by_fulltext
-        hits = search(cur, spaces, query, top_k=params["k"], conversation_id=session)
+        hits = search(
+            cur,
+            spaces,
+            query,
+            filters=filters,
+            top_k=params["k"],
+            conversation_id=session,
+        )
         return [_topic_row(hit, semantic) for hit in hits]
     if kind == "entry":
         search = db.search_entries_by_embedding if semantic else db.search_entries_by_fulltext
         hits = search(
-            cur, spaces, query, top_k=params["entry_candidates"], per_topic=6,
-            entry_types=params["entry_types"], conversation_id=session,
+            cur,
+            spaces,
+            query,
+            filters=filters,
+            top_k=params["entry_candidates"],
+            per_topic=6,
+            entry_types=params["entry_types"],
+            conversation_id=session,
         )  # fmt: skip
         return [_entry_row(hit, semantic) for hit in hits]
     raise ValueError(f"Unknown recall lane {kind}")
@@ -354,6 +375,7 @@ class RetrievalStore:
         session: str | None,
         limit: int,
         threshold: float = 0.45,
+        filters: list[TopicFilter] | None = None,
     ) -> tuple[list[Hit], bool]:
         params = {
             "spaces": list(scope.spaces or ()),
@@ -362,6 +384,7 @@ class RetrievalStore:
             "query": query,
             "session": session,
             "vector": vector.values if vector else None,
+            "filters": filters,
         }
         with self.db.transaction(budget(240)) as cur:
             return self._topics(cur, params, session, threshold)

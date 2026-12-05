@@ -26,7 +26,7 @@ from memos.project_memory.store import (
     RetrievalStore,
     Scope,
 )
-from memos.project_memory.views import budget
+from memos.project_memory.views import budget, parse_time_filter
 
 
 logger = get_logger(__name__)
@@ -40,6 +40,31 @@ class ProjectReadError(HTTPException):
     def __init__(self, status: int, reason: str, message: str):
         super().__init__(status, message)
         self.reason = reason
+
+
+def _parse_project_filter(raw: dict):
+    try:
+        return parse_time_filter(raw)
+    except ValueError as exc:
+        raise ProjectReadError(400, "INVALID_FILTER", str(exc)) from exc
+
+
+def _project_filters(raw: dict | None, cube_ids: list[str] | None):
+    """The project time filters of one search request.
+
+    A `project` group holds the project conditions in the per-source form; without one, a
+    unified filter (and/or or flat time fields) applies to every view. A filter that only
+    names readable cubes carries no project conditions.
+    """
+    if not raw:
+        return None
+    project = raw.get("project")
+    if isinstance(project, dict):
+        return [_parse_project_filter(project)]
+    cubes = set(cube_ids or ())
+    if cubes and set(raw) <= cubes:
+        return None
+    return [_parse_project_filter(raw)]
 
 
 # The producer runs concurrently with personal recall. The core memory-results
@@ -180,6 +205,7 @@ async def search_project(
     scope = Scope(None, tuple(spaces))
     service = _service(request)
     personal_views = [v for v in views if v in PERSONAL_GROUPS]
+    filters = _project_filters(req.filter, req.readable_cube_ids)
     try:
         data = await service.search(
             scope,
@@ -189,6 +215,7 @@ async def search_project(
             limit,
             partial(_personal_search, personal_handler, req, personal_views, limit),
             threshold=req.relativity,
+            filters=filters,
         )
     except MissingSpaceError as exc:
         raise ProjectReadError(404, "SPACE_NOT_FOUND", "Space not found") from exc

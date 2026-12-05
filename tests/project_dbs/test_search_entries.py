@@ -127,6 +127,21 @@ def world(pg_db):
 RECENT = [TopicFilter(update_time=TimeRange(gte=NOW - timedelta(days=1)))]
 
 
+def test_topic_search_filters_compare_topic_times(pg_db, world):
+    space_id = world["space"].id
+    filtered = pg_db.search_topics_by_fulltext(
+        None, [space_id], "s", filters=RECENT, top_k=10
+    )
+    assert {hit.topic.id for hit in filtered} == {
+        world["a"],
+        world["b"],
+        world["retired"],
+        world["ops"],
+    }
+    unfiltered = pg_db.search_topics_by_fulltext(None, [space_id], "s", top_k=10)
+    assert world["old"] in {hit.topic.id for hit in unfiltered}
+
+
 def test_embedding_hits_fold_children_into_their_decision(pg_db, world):
     hits = pg_db.search_entries_by_embedding(
         None,
