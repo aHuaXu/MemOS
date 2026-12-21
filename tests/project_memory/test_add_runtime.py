@@ -193,6 +193,58 @@ def test_workers_and_timer_run_the_pipeline_in_the_background(store):
     assert not [t for t in threading.enumerate() if t.name.startswith("project-add-")]
 
 
+@pytest.fixture
+def single_slot(store):
+    """Use the production wiring: Add and the project DB borrow from the same pool."""
+    from memos.project_memory.add_store import PostgresAddStore
+
+    db = project_db_on(os.environ["PG_TEST_DSN"], store.schema_name, maxconn=1)
+    try:
+        shared = PostgresAddStore(
+            {"schema_name": store.schema_name, "embedding_dimension": 3}, pool=db.pool
+        )
+        yield shared, db
+    finally:
+        db.close()
+
+
+def test_add_store_waits_for_project_db_slot_then_reuses_it_after_rollback(single_slot):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from memos.project_dbs.exceptions import ProjectDBError
+
+    shared, db = single_slot
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        with pytest.raises(ValueError, match="rollback"), db.transaction(snapshot=False) as cur:
+            cur.execute(f"UPDATE {db.schema}.spaces SET space_name='uncommitted'")
+            with pytest.raises(ProjectDBError, match="nested"):
+                shared.read_space("test")
+            read = workers.submit(shared.read_space, "test")
+            deadline = time.monotonic() + 2
+            while not db.pool.stats()["pool_waiters"] and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert db.pool.stats() == {"pool_in_use": 1, "pool_waiters": 1}
+            raise ValueError("rollback")
+        assert read.result(timeout=2)["space_name"] == "T"
+    assert db.pool.stats() == {"pool_in_use": 0, "pool_waiters": 0}
+
+
+def test_add_and_worker_share_one_connection_without_nested_waits(single_slot, caplog):
+    shared, db = single_slot
+    runtime = _runtime(shared, db, _staging_hub())
+    with caplog.at_level("INFO"):
+        task = _add(runtime, "alice", "Pool size is 8 connections.", run=False)
+        runtime.flush("test")
+        assert _drain(runtime) == 4
+        runtime.flush("test")
+        assert runtime.status(task["task_id"], "alice")["status"] == "completed"
+    assert shared.read_topics("test")[0]["decisions"]
+    for op in ("add_accept", "add_claim", "add_process"):
+        assert f"op={op}" in caplog.text
+    assert "job_stage=organize_entries" in caplog.text
+    assert db.pool.stats() == {"pool_in_use": 0, "pool_waiters": 0}
+
+
 def test_flush_closes_open_episodes_and_forms_the_tail_batch(store, project_db):
     runtime = _runtime(store, project_db, _staging_hub())
     _add(runtime, "alice", "Pool size is 8 connections.", run=False)

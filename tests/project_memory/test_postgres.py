@@ -743,6 +743,26 @@ def test_lifespan_reuses_the_shared_database(service):
         assert app.state.project_retrieval.store.db is service.store.db
 
 
+def test_parallel_episode_reads_release_the_last_slot(service, caplog):
+    """Even at infinite pool wait the parent releases its snapshot at the read deadline."""
+    from memos.project_dbs.postgres import PostgresProjectDB
+
+    config = service.store.db.config.model_copy(update={"maxconn": 1, "connection_wait_timeout": 0})
+    db = PostgresProjectDB(config)
+    store = RetrievalStore(db)
+    try:
+        with caplog.at_level("INFO"):
+            hits = store.search_episodes(Scope("tenant", ("A",)), "release", VECTOR, 5, 0)
+            assert hits[0]["content"] == "release summary"
+            # Drain any sibling already waiting for the parent without sleeping.
+            store._workers.shutdown(wait=True)
+        assert db.pool.stats() == {"pool_in_use": 0, "pool_waiters": 0}
+        assert "op=search" in caplog.text
+    finally:
+        store.close()
+        db.close()
+
+
 def test_parallel_episode_reads_share_a_snapshot(service, monkeypatch):
     """A commit between text and vector SQL must not change the second read's view."""
     from threading import Barrier, Event

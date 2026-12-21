@@ -8,7 +8,6 @@ PostgresProjectDB names its tables with config.schema_name.
 """
 
 import json
-import threading
 import uuid
 
 from collections.abc import Generator
@@ -52,6 +51,7 @@ from memos.project_dbs.item import (
     TopicFilter,
 )
 from memos.project_dbs.message_rows import rebuild_messages
+from memos.project_dbs.pool import ProjectPool, pool_operation
 from memos.project_dbs.postgres_rows import (
     attach_entries,
     entries_from_rows,
@@ -253,22 +253,7 @@ class PostgresProjectDB(BaseProjectDB):
             f"Connecting project memory PostgreSQL: {config.host}:{config.port}/{config.db_name}"
             f" (schema {self.schema})"
         )
-        self.pool = psycopg2.pool.ThreadedConnectionPool(
-            minconn=config.minconn,
-            maxconn=config.maxconn,
-            host=config.host,
-            port=config.port,
-            user=config.user,
-            password=config.password,
-            dbname=config.db_name,
-            connect_timeout=10,
-            keepalives_idle=30,
-            keepalives_interval=10,
-            keepalives_count=5,
-        )
-        # ThreadedConnectionPool.getconn() raises when maxconn is reached instead of
-        # waiting; the semaphore makes a caller wait for a slot (as polardb does).
-        self._semaphore = threading.BoundedSemaphore(config.maxconn)
+        self.pool = ProjectPool(config, psycopg2.pool.ThreadedConnectionPool)
         try:
             self._check_extensions()
             if config.auto_init:
@@ -278,35 +263,15 @@ class PostgresProjectDB(BaseProjectDB):
             raise
 
     # ---------- connection and init ----------
-    def _acquire(self) -> Any:
-        """A pooled connection, waiting for a slot up to connection_wait_timeout."""
-        timeout = self.config.connection_wait_timeout
-        if timeout > 0 and not self._semaphore.acquire(timeout=timeout):
-            raise RuntimeError("Project DB connection pool busy")
-        if timeout <= 0:
-            self._semaphore.acquire()
-        try:
-            return self.pool.getconn()
-        except BaseException:
-            self._semaphore.release()
-            raise
-
-    def _release(self, conn: Any) -> None:
-        try:
-            # The pool discards connections that were lost, e.g. after a DB restart.
-            self.pool.putconn(conn)
-        finally:
-            self._semaphore.release()
-
     @contextmanager
     def _tx(self) -> Generator[Any, None, None]:
         """One transaction per block: commit on success, rollback on error."""
-        conn = self._acquire()
+        conn = self.pool.getconn()
         try:
             with conn, conn.cursor() as cur:
                 yield cur
         finally:
-            self._release(conn)
+            self.pool.putconn(conn)
 
     @contextmanager
     def _cursor(self, cur: Any) -> Generator[Any, None, None]:
@@ -323,7 +288,7 @@ class PostgresProjectDB(BaseProjectDB):
     def transaction(
         self, timeout_ms: float | None = None, *, snapshot: bool = True
     ) -> Generator[Any, None, None]:
-        conn = self._acquire()
+        conn = self.pool.getconn()
         try:
             with conn, conn.cursor() as cur:
                 if snapshot:  # one snapshot for every statement of the block
@@ -332,7 +297,7 @@ class PostgresProjectDB(BaseProjectDB):
                     cur.execute(sql.SET_TIMEOUT, (f"{round(timeout_ms)}ms",))
                 yield cur
         finally:
-            self._release(conn)
+            self.pool.putconn(conn)
 
     @contextmanager
     def savepoint(self, cur: Any, timeout_ms: float) -> Generator[None, None, None]:
@@ -1095,7 +1060,7 @@ class PostgresProjectDB(BaseProjectDB):
         params: dict[str, Any] = {"token": token, "lease": lease, "label": label}
         if user_inflight_limit is not None:
             params["inflight_limit"] = user_inflight_limit
-        with self._tx() as cur:
+        with pool_operation("add_claim", label), self._tx() as cur:
             cur.execute(
                 sql.claim_job(self.schema, stage, limit_inflight=user_inflight_limit is not None),
                 params,

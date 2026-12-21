@@ -27,6 +27,7 @@ from memos.project_dbs.item import (
     Timeline,
     TopicFilter,
 )
+from memos.project_dbs.pool import pool_operation
 from memos.project_dbs.postgres import PostgresProjectDB
 from memos.project_memory import evidence_reads
 from memos.project_memory.add_layout import entry_item
@@ -762,6 +763,7 @@ class RetrievalStore:
                     owner.get("member_ids") or owner.get("user_id") or row["sole_submitter"]
                 )
 
+    @pool_operation("search")
     def validate(self, scope: Scope) -> Scope:
         if not scope.spaces:
             raise MissingSpaceError
@@ -773,6 +775,7 @@ class RetrievalStore:
         project_id = next(iter(projects)) if len(projects) == 1 else None
         return Scope(project_id, scope.spaces)
 
+    @pool_operation("search")
     def recall(
         self,
         scope: Scope,
@@ -957,6 +960,7 @@ class RetrievalStore:
             )
         return hits
 
+    @pool_operation("search")
     def search_episodes(
         self,
         scope: Scope,
@@ -997,6 +1001,7 @@ class RetrievalStore:
             if score >= threshold
         ]
 
+    @pool_operation("search")
     def search_messages(
         self,
         scope: Scope,

@@ -13,6 +13,7 @@ from memos.context.context import ContextThreadPoolExecutor, model_log_context
 from memos.log import get_logger
 from memos.project_dbs.exceptions import LeaseLostError, ProjectDBError
 from memos.project_dbs.item import AddStage
+from memos.project_dbs.pool import pool_operation
 from memos.project_memory.add_commit import VersionConflictError
 from memos.project_memory.add_store import stage_name
 from memos.project_memory.entry_budget import guarded
@@ -120,6 +121,10 @@ class Worker:
 
     def run_job(self, job: AddJob) -> None:
         """Run one claimed job: run, then advance and save in one transaction."""
+        with pool_operation("add_process", stage_name(job.stage)):
+            self._run_job(job)
+
+    def _run_job(self, job: AddJob) -> None:
         try:
             with model_log_context(scene=stage_name(job.stage), episode_id=job.episode_id):
                 if job.stage == AddStage.ORGANIZE_ENTRIES:

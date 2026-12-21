@@ -31,6 +31,7 @@ from uuid import uuid4
 from memos.api.project_fields import PROJECT_MAX_SPACES, normalize_str_list
 from memos.project_dbs import sql
 from memos.project_dbs.item import AddStage, Message, add_status
+from memos.project_dbs.pool import pool_operation
 from memos.project_dbs.postgres import insert_message_rows, lock_add_key
 from memos.utils import timed_stage
 
@@ -161,6 +162,7 @@ class AddAcceptance:
         # Storage of the shared add_jobs: closing due or flushed Episodes and task status.
         self.db = db
 
+    @pool_operation("add_accept")
     def accept(self, request: Any) -> AcceptedAdd:
         """Commit messages and ownership before handing any closed Episode to the scheduler."""
         # project_id is optional: the project is the one the Spaces belong to. When the request
