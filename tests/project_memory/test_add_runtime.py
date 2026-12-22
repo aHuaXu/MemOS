@@ -6,6 +6,7 @@ import runpy
 import threading
 import time
 
+from concurrent import futures
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -19,6 +20,7 @@ from dotenv import dotenv_values
 
 from memos.project_memory.add_queue import QueueSettings
 from memos.project_memory.add_runtime import EpisodeAddRuntime, RuntimeSettings
+from memos.project_memory.add_store import PostgresAddStore
 from memos.project_memory.judge import Answer, ModelError
 from memos.project_memory.store import RetrievalStore, Scope
 from memos.project_memory.views import budget
@@ -159,6 +161,47 @@ def test_accepted_messages_wait_in_add_jobs_for_a_worker(store, project_db):
     (job,) = project_db.get_task_jobs(accepted["task_id"])
     assert (int(job.stage), job.outcome.value) == (1, "pending")  # closed: no conversation id
     assert store.load_episode(job.episode_id)["messages"][0]["content"] == "We use the new API."
+
+
+@pytest.fixture
+def single_connection(store):
+    """Give both stores the same pool, as the plugin does in production."""
+    db = project_db_on(os.environ["PG_TEST_DSN"], store.schema_name, maxconn=1)
+    try:
+        config = {"schema_name": store.schema_name, "embedding_dimension": 3}
+        yield PostgresAddStore(config, pool=db.pool), db
+    finally:
+        db.close()
+
+
+def test_add_store_waits_for_project_db_rollback(single_connection):
+    shared, db = single_connection
+    started = threading.Event()
+
+    def read():
+        started.set()
+        return shared.read_space("test")
+
+    with futures.ThreadPoolExecutor(max_workers=1) as workers:
+        with pytest.raises(ValueError, match="rollback"), db.transaction(snapshot=False) as cur:
+            cur.execute(f"UPDATE {db.schema}.spaces SET space_name='uncommitted'")
+            pending = workers.submit(read)
+            assert started.wait(2)
+            with pytest.raises(futures.TimeoutError):
+                pending.result(timeout=0.1)
+            raise ValueError("rollback")
+        assert pending.result(timeout=2)["space_name"] == "T"
+
+
+def test_add_pipeline_shares_one_connection(single_connection):
+    shared, db = single_connection
+    runtime = _runtime(shared, db, _staging_hub())
+    task = _add(runtime, "alice", "Pool size is 8 connections.", run=False)
+    runtime.flush("test")
+    assert _drain(runtime) == 4
+    runtime.flush("test")
+    assert runtime.status(task["task_id"], "alice")["status"] == "completed"
+    assert shared.read_topics("test")[0]["decisions"]
 
 
 def test_workers_and_timer_run_the_pipeline_in_the_background(store):
